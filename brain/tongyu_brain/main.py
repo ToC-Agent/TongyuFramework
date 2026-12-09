@@ -140,7 +140,8 @@ def create_app(db_path=None, qwen=None, api_token=None, account_id=None, catalog
         return {'request_id': rid, 'session_id': request.session_id, 'latency_ms': elapsed,
                 'history_saved': saved, **result}
 
-    def record_failure(rid, request, status, error):
+    def record_failure(rid, request, status, error, answer=''):
+        record_output(db, rid, request.session_id, answer, status)
         db.record('chat.' + status, status, session_id=request.session_id, request_id=rid,
                   details={'error_type': type(error).__name__})
         logger.warning('request_id=%s status=%s error_type=%s', rid, status, type(error).__name__)
@@ -211,6 +212,7 @@ def create_app(db_path=None, qwen=None, api_token=None, account_id=None, catalog
         async def generate():
             started = False
             committed = False
+            chunks = []
             try:
                 async with lock:
                     if sid is not None:
@@ -219,7 +221,6 @@ def create_app(db_path=None, qwen=None, api_token=None, account_id=None, catalog
                     record_start(rid, request, True)
                     started = True
                     yield encode_sse({**base, 'type': 'start', 'model': model.model})
-                    chunks = []
                     usage = {}
                     first_ms = None
                     async with aclosing(model.stream_chat(messages_for(sid, request.message), request.max_tokens, request.enable_thinking)) as stream:
@@ -243,11 +244,11 @@ def create_app(db_path=None, qwen=None, api_token=None, account_id=None, catalog
                     raise RuntimeError('Missing done event')
             except (asyncio.CancelledError, GeneratorExit) as error:
                 if started and not committed:
-                    record_failure(rid, request, 'cancelled', error)
+                    record_failure(rid, request, 'cancelled', error, ''.join(chunks))
                 raise
             except Exception as error:
                 if started and not committed:
-                    record_failure(rid, request, 'failed', error)
+                    record_failure(rid, request, 'failed', error, ''.join(chunks))
                 yield encode_sse({**base, 'type': 'error', 'message': 'Model stream failed'})
 
         return StreamingResponse(generate(), media_type='text/event-stream', headers={

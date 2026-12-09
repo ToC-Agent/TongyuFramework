@@ -1,7 +1,8 @@
-"""Non-secret preferences and Windows Credential Manager, never plaintext secrets."""
+"""Non-secret preferences and native Windows/macOS credential storage."""
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from dataclasses import asdict
 from .connection import ConnectionSettings
@@ -21,7 +22,7 @@ def load_preferences(path=None):
         settings = ConnectionSettings(**allowed)
         if not all(isinstance(getattr(settings, key), str) for key in ('mode', 'host', 'ssh_user', 'known_hosts', 'brain_url')) or not isinstance(settings.port, int):
             raise ValueError('Invalid preferences')
-        return settings, str(raw.get('username', '')), bool(raw.get('remember', False))
+        return settings, str(raw.get('username', '')), raw.get('remember') is True
     except (OSError, ValueError, TypeError):
         return ConnectionSettings(), '', False
 
@@ -46,10 +47,16 @@ def secret_scope(settings, username):
 
 class Vault:
     def __init__(self):
-        if os.name != 'nt':
-            raise RuntimeError('Windows Credential Manager is required')
-        from keyring.backends.Windows import WinVaultKeyring
-        self.backend = WinVaultKeyring()
+        # Select only an OS credential store, never a configurable plaintext
+        # or third-party fallback. Backend failures must remain visible.
+        if sys.platform == 'darwin':
+            from keyring.backends.macOS import Keyring
+            self.backend = Keyring()
+        elif sys.platform == 'win32':
+            from keyring.backends.Windows import WinVaultKeyring
+            self.backend = WinVaultKeyring()
+        else:
+            raise RuntimeError('Windows Credential Manager or macOS Keychain is required')
 
     def read(self, scope, kind):
         return self.backend.get_password('Tongyu Desktop ' + kind, scope) or ''
@@ -57,9 +64,11 @@ class Vault:
     def write(self, scope, kind, value):
         self.backend.set_password('Tongyu Desktop ' + kind, scope, value)
 
-    def forget(self, scope):
+    def forget(self, scope, kinds=('ssh', 'token')):
         from keyring.errors import PasswordDeleteError
-        for kind in ('ssh', 'token'):
+        for kind in kinds:
+            if kind not in ('ssh', 'token'):
+                raise ValueError('Unknown credential kind')
             try:
                 self.backend.delete_password('Tongyu Desktop ' + kind, scope)
             except PasswordDeleteError:

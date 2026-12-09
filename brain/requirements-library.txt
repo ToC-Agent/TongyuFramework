@@ -1,0 +1,2 @@
+# Optional PDF upload support. TXT/MD/DOCX use the standard library.
+pypdf>=6.10.2,<7

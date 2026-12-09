@@ -1,7 +1,8 @@
 """Local account administration and password-based authentication.
 
 No password, access token, or provider credential is stored in a trace.
-Account creation is an explicit server-side administrative operation.
+Public registration and server-side administration share the same registry.
+No username, including owner/admin, grants administrative privileges.
 """
 import argparse
 import getpass
@@ -18,6 +19,7 @@ from pathlib import Path
 USERNAME = re.compile(r'^[a-zA-Z0-9_.-]{3,48}$')
 ACCOUNT_ID = re.compile(r'^[a-f0-9]{32}$')
 TOKEN_SECONDS = 24 * 60 * 60
+MAX_SESSIONS = 20
 ITERATIONS = 600_000
 
 
@@ -158,6 +160,9 @@ class AccountRegistry:
             if not current or current['password_hash'] != expected:
                 return None
             c.execute('DELETE FROM access_tokens WHERE expires_at<=?', (int(time.time()),))
+            c.execute('''DELETE FROM access_tokens WHERE account_id=? AND digest NOT IN
+                (SELECT digest FROM access_tokens WHERE account_id=? ORDER BY expires_at DESC,rowid DESC LIMIT ?)''',
+                (row['id'], row['id'], MAX_SESSIONS - 1))
             c.execute('INSERT INTO access_tokens VALUES (?,?,?)', (token_hash(raw), row['id'], expires))
         return {'account_id': row['id'], 'username': name, 'access_token': raw, 'token_type': 'bearer', 'expires_at': expires}
 

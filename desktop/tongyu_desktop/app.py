@@ -1,4 +1,4 @@
-"""Owner 1: native Windows Qt workbench. Network I/O is serialized off the UI thread."""
+"""Owner 1: native Qt workbench. Network I/O is serialized off the UI thread."""
 import sys
 import os
 import uuid
@@ -219,7 +219,7 @@ class Window(QMainWindow):
         self.username = QLineEdit(); self.username.setPlaceholderText('例如 owner'); form.addRow('Tongyu 账号', self.username)
         self.password = QLineEdit(); self.password.setEchoMode(QLineEdit.EchoMode.Password); form.addRow('Tongyu 密码', self.password)
         form_layout.addLayout(form)
-        self.remember = QCheckBox('记住登录令牌（Windows 凭据管理器）'); form_layout.addWidget(self.remember)
+        self.remember = QCheckBox('记住登录令牌（系统凭据库）'); form_layout.addWidget(self.remember)
         self.help = QLabel('首次连接须已通过可信渠道确认 SSH 主机密钥。Tongyu 密码不会保存在本地。直接使用 Tongyu 账号注册和登录。'); self.help.setWordWrap(True); self.help.setObjectName('muted'); form_layout.addWidget(self.help)
         self.login = QPushButton('连接并登录'); self.login.setObjectName('primary'); self.login.clicked.connect(lambda: self.connect_account(False)); form_layout.addWidget(self.login)
         self.resume_button = QPushButton('使用已保存凭据连接'); self.resume_button.clicked.connect(lambda: self.connect_account(True)); form_layout.addWidget(self.resume_button)

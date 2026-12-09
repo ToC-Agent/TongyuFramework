@@ -1,0 +1,15 @@
+/var/lib/tongyu-proxy/logs/access.log {
+    daily
+    rotate 7
+    maxsize 10M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0600 tongyu-proxy tongyu-proxy
+    su tongyu-proxy tongyu-proxy
+    sharedscripts
+    postrotate
+        /bin/systemctl kill --kill-who=main --signal=USR1 tongyu-proxy.service >/dev/null 2>&1 || true
+    endscript
+}

@@ -4,6 +4,9 @@
 
 适用环境：Windows 10/11、Python 3.11、VS Code。云端：现有 SCNet Ubuntu Brain。无需 Docker。
 
+Mac 用户请看 [Mac 客户端运行说明](README-MAC.md)：在 Mac 本机安装/启动客户端，Linux
+继续运行 Brain。已补充 macOS 钥匙串支持；Mac 图形界面及原生钥匙串仍需本机验收。
+
 本工程将原始 V0.5.0 框架和 V0.5.1 界面补丁合并，保留原业务接口、数据库结构、安装脚本及测试；不包含真实账号、数据库、API Key、SSH 密码、虚拟环境和运行日志。无需再次单独安装界面补丁。Brain 与 Desktop 使用统一账号：每个人注册自己的 Tongyu 账号，公共专家、专家团、Agent Harness 和模型服务共享，个人会话、任务、资料、凭据及轨迹隔离。
 
 ## 1. 负责人：分发与旧目录清理
@@ -142,20 +145,21 @@ curl.exe --noproxy "*" --connect-timeout 5 --max-time 10 http://127.0.0.1:18760/
 
 健康检查应显示 Brain 0.5.0、online、qwen4-max。负责人使用自己的既有 Tongyu 账号登录。每位其他成员若拥有独立、明确授权、可转发到**同一 Brain 实例**的 SSH 账号，也可使用相同的转发流程并注册自己的 Tongyu 账号。这种权限尚未为四人核实或开通；不要向成员分发 root/管理员 SSH 密码或 `owner` 密码，也不要关闭主机密钥验证。`start.bat --admin-ssh` 仅供已授权管理者联调。
 
-### 4.2 团队推荐方式：统一 HTTPS/WSS 入口（尚需负责人和 B 部署）
+### 4.2 团队推荐方式：统一 HTTPS/WSS 入口（完整 API 待验收）
 
-成员只需一个 Tongyu 账号密码，无须 SSH。负责人和 B 先确认 SCNet 支持的对外服务入口或组织批准的私有网络/受控反向代理，将一个可信 HTTPS origin 转发到当前 Brain 18760，限制成员访问，配置有效 TLS 证书、注册限流、模型调用配额、SSE 不缓冲、WebSocket upgrade、日志脱敏及权限管理。不得将明文 HTTP 18760 直接暴露公网。SCNet 的实际入站能力、域名和证书目前尚未确认，因此不存在可以直接分发的现成 HTTPS 地址。等入口确实可用后执行以下命令。
+成员只需一个 Tongyu 账号密码，无须 SSH。统一入口已指定为 `https://c-2128747457310965762.zzai.scnet.cn:58043`，已知映射为 `58043 → 容器 18762 → Brain 127.0.0.1:18760`。2026-12-08 早前外部检查 `/api/auth/me` 为 404；本会话后续复核已变为 `/api/health` 200、未认证 `/api/auth/me` 401、空 JSON 登录请求 422。健康信息报告 `qwen4-max`，尚需真实调用和完整 API、SSE、WSS 验收；代理的持久运行方式仍须指定操作者确认。不得将明文 HTTP 18760 直接暴露公网。独立配置、持久运行模板与操作步骤见 [HTTPS 接入交付](deploy/https/README.md)，开发结果与接口说明见 [B 交付记录](docs/B_ACCOUNT_DATA_HTTPS_HANDOFF.md)。
 
 成员的 Windows PowerShell：
 
 ```powershell
 cd D:\Tongyu\TongyuFramework
-$env:TONGYU_BRAIN_URL = (Read-Host 'Enter administrator-provided HTTPS Brain origin').Trim().TrimEnd('/')
+$env:TONGYU_BRAIN_URL = 'https://c-2128747457310965762.zzai.scnet.cn:58043'
 curl.exe --noproxy "*" --connect-timeout 5 --max-time 10 "$env:TONGYU_BRAIN_URL/api/health"
+curl.exe --noproxy "*" --connect-timeout 5 --max-time 10 -i "$env:TONGYU_BRAIN_URL/api/auth/me"
 .\start.bat
 ```
 
-例如实际地址的形式应为 `https://brain.example.com`（仅为格式示例，不是可用地址）。不带 `/api/health`、账号密码、令牌、查询参数或额外路径。看到健康检查版本正确后启动客户端，登录页显示「已配置 HTTPS 服务」。首次注册自己的正式 Tongyu 账号，之后登录即可。该环境变量只作用于当前窗口及其子进程，新 PowerShell 需要重新设置。客户端 HTTPX 不使用系统环境代理（`trust_env=False`），需保证该 HTTPS 地址能在成员电脑直接访问，TLS 校验正常。若网络必须经过组织代理，则由 B 完善兼容性，不使用 `-k` 或关闭证书校验。
+地址不带 `/api/health`、账号密码、令牌、查询参数或额外路径。确认健康检查版本正确、未登录 `/api/auth/me` 为 401 且负责人已完成全链路验收后启动客户端，登录页显示「已配置 HTTPS 服务」。首次注册自己的正式 Tongyu 账号，之后登录即可。该环境变量只作用于当前窗口及其子进程，新 PowerShell 需要重新设置。客户端 HTTPX 不使用系统环境代理（`trust_env=False`），需保证该 HTTPS 地址能在成员电脑直接访问，TLS 校验正常。若网络必须经过组织代理，则由 B 完善兼容性，不使用 `-k` 或关闭证书校验。
 
 没有授权的 SSH 转发或 HTTPS 服务入口之前，其他三位/四位成员仍可正常本地开发，但不能直接使用真实 SCNet Brain。真正的远程团队接入属于 B 与负责人的 P0 联调任务，不能用共享管理员凭据绕过。
 

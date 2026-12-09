@@ -1,12 +1,14 @@
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import httpx
 from tongyu_desktop.api import BrainAPI, BrainError
 from tongyu_desktop.connection import ConnectionSettings, Tunnel, ConnectionErrorSafe
-from tongyu_desktop.settings import load_preferences, save_preferences, secret_scope
+from tongyu_desktop.settings import Vault, load_preferences, save_preferences, secret_scope
 from tongyu_desktop.client import DesktopClient
 
 SID='a'*32
@@ -114,6 +116,107 @@ class ConnectionTests(unittest.TestCase):
             api.return_value.health.return_value={'model':'mock'}; api.return_value.login.return_value={'username':'owner'}; api.return_value.sessions.return_value=[]
             d.connect(ConnectionSettings(mode='forwarded'),'owner','pw','',True)
             vault.assert_not_called(); self.assertFalse(d.remember); d.disconnect()
+
+    def test_invalid_https_origins(self):
+        for url in ('https://example.com:bad', 'https://example.com:99999', 'https://example.com:0',
+                    'https://exam ple.com', 'https://example.com\\evil', 'https://example.com\n'):
+            with self.assertRaises(ConnectionErrorSafe):
+                ConnectionSettings(mode='https', brain_url=url).validate()
+
+    def test_expired_token_cleared_for_requests_and_streams(self):
+        for streamed in (False, True):
+            calls=[]
+            def handle(request):
+                calls.append(request.url.path)
+                if request.url.path=='/api/health':
+                    return httpx.Response(200,json={'service':'Tongyu Brain','status':'online','authentication':'account_password'})
+                if request.url.path=='/api/auth/me':
+                    return httpx.Response(200,json={'username':'owner','account_id':AID})
+                if request.url.path=='/api/sessions':
+                    return httpx.Response(200,json={'items':[]})
+                return httpx.Response(401,json={'detail':'Unauthorized'})
+            api=BrainAPI('https://brain.example.test',httpx.MockTransport(handle))
+            client=DesktopClient()
+            with patch('tongyu_desktop.client.BrainAPI',return_value=api), patch('tongyu_desktop.client.Vault') as vault, patch('tongyu_desktop.client.save_preferences') as prefs:
+                vault.return_value.read.return_value=TOKEN
+                client.connect(ConnectionSettings(mode='https',brain_url='https://brain.example.test'),'owner','','',remember=True,automatic=True)
+                with self.assertRaisesRegex(BrainError,'401'):
+                    if streamed:
+                        api.stream(SID,'hello',lambda _:None)
+                    else:
+                        api.task(SID)
+                self.assertEqual(api.token,'')
+                self.assertIsNone(api.identity)
+                self.assertFalse(client.remember)
+                vault.return_value.forget.assert_called_once_with(client.scope,kinds=('token',))
+                self.assertFalse(prefs.call_args.args[-1])
+                self.assertEqual(calls.count('/api/chat/stream' if streamed else '/api/tasks/'+SID),1)
+            client.disconnect()
+
+    def test_transport_error_keeps_credentials_and_does_not_retry(self):
+        calls=[]
+        def handle(request):
+            calls.append(request.url.path)
+            raise httpx.ConnectError('private network error',request=request)
+        api=BrainAPI('https://brain.example.test',httpx.MockTransport(handle))
+        self.addCleanup(api.close)
+        client=DesktopClient(); client.api=api
+        api.token=TOKEN; api.identity={'account_id':AID}
+        api.http.event_hooks['response'].append(client._on_response)
+        with patch('tongyu_desktop.client.Vault') as vault:
+            with self.assertRaises(BrainError): api.create_task('test task')
+            self.assertEqual(api.token,TOKEN)
+            self.assertEqual(len(calls),1)
+            vault.assert_not_called()
+
+
+class NativeVaultTests(unittest.TestCase):
+    def backends(self):
+        mac = types.ModuleType('keyring.backends.macOS')
+        windows = types.ModuleType('keyring.backends.Windows')
+        mac.Keyring = Mock()
+        windows.WinVaultKeyring = Mock()
+        return mac, windows
+
+    def test_native_backend_and_account_scoping(self):
+        mac, windows = self.backends()
+        for platform, selected, other in (
+            ('darwin', mac.Keyring, windows.WinVaultKeyring),
+            ('win32', windows.WinVaultKeyring, mac.Keyring),
+        ):
+            with self.subTest(platform=platform):
+                mac.Keyring.reset_mock()
+                windows.WinVaultKeyring.reset_mock()
+                backend = selected.return_value
+                values = {}
+                backend.set_password.side_effect = lambda service, user, value: values.__setitem__((service, user), value)
+                backend.get_password.side_effect = lambda service, user: values.get((service, user))
+                modules = {'keyring.backends.macOS': mac, 'keyring.backends.Windows': windows}
+                with patch('tongyu_desktop.settings.sys.platform', platform), patch.dict(sys.modules, modules):
+                    vault = Vault()
+                    a = secret_scope(ConnectionSettings(mode='https', brain_url='https://brain.example.test'), 'alice')
+                    b = secret_scope(ConnectionSettings(mode='https', brain_url='https://brain.example.test'), 'bob')
+                    vault.write(a, 'token', TOKEN)
+                    self.assertEqual(vault.read(a, 'token'), TOKEN)
+                    self.assertEqual(vault.read(b, 'token'), '')
+                    self.assertEqual(values, {('Tongyu Desktop token', a): TOKEN})
+                    selected.assert_called_once_with()
+                    other.assert_not_called()
+
+    def test_unsupported_platform_and_keychain_denial_do_not_fallback(self):
+        mac, windows = self.backends()
+        modules = {'keyring.backends.macOS': mac, 'keyring.backends.Windows': windows}
+        with patch.dict(sys.modules, modules):
+            with patch('tongyu_desktop.settings.sys.platform', 'linux'):
+                with self.assertRaises(RuntimeError):
+                    Vault()
+            mac.Keyring.assert_not_called()
+            windows.WinVaultKeyring.assert_not_called()
+            with patch('tongyu_desktop.settings.sys.platform', 'darwin'):
+                mac.Keyring.return_value.set_password.side_effect = PermissionError('Keychain denied')
+                with self.assertRaises(PermissionError):
+                    Vault().write('test-scope', 'token', TOKEN)
+            windows.WinVaultKeyring.assert_not_called()
 
 
 if __name__=='__main__': unittest.main()

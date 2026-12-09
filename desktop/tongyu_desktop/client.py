@@ -10,6 +10,30 @@ class DesktopClient:
         self.api = None
         self.scope = None
         self.remember = False
+        self.settings = None
+        self.username = ''
+
+    def _on_response(self, response):
+        # The hook runs for JSON requests, SSE and downloads alike. Never replay
+        # a failed write or a partly consumed stream during reconnect.
+        if response.status_code != 401 or not self.api or not self.api.token:
+            return
+        self.api.token = ''
+        self.api.identity = None
+        self.remember = False
+        cleanup_failed = False
+        if self.scope:
+            try:
+                Vault().forget(self.scope, kinds=('token',))
+            except Exception:
+                cleanup_failed = True
+        if self.settings and self.settings.mode != 'dev':
+            try:
+                save_preferences(self.settings, self.username, False)
+            except OSError:
+                cleanup_failed = True
+        if cleanup_failed:
+            raise BrainError('登录已失效；本地自动登录凭据清理未确认，请检查系统凭据库。 HTTP 401')
 
     def disconnect(self):
         if self.api:
@@ -23,6 +47,9 @@ class DesktopClient:
         self.disconnect()
         self.scope = None
         self.remember = False
+        self.settings = settings
+        self.username = username
+        settings.validate()
         if settings.mode == 'demo':
             from .demo import DemoAPI
             self.api = DemoAPI()
@@ -30,6 +57,7 @@ class DesktopClient:
                     'warning': '离线演示：不连接服务器、不使用账号、不保存历史。'}
         vault = None
         scope = secret_scope(settings, username) if settings.mode in ('ssh','https') else None
+        self.scope = scope
         if remember and scope:
             vault = Vault()
             if settings.mode=='ssh' and not ssh_password:
@@ -37,6 +65,7 @@ class DesktopClient:
         try:
             self.tunnel = Tunnel(settings)
             self.api = BrainAPI(self.tunnel.open(ssh_password))
+            self.api.http.event_hooks['response'].append(self._on_response)
             health = self.api.health()
             if settings.mode == 'dev' and not health.get('model','').startswith('OFFLINE MOCK'):
                 raise BrainError('本地开发端口不是模拟 Brain。')
@@ -77,7 +106,7 @@ class DesktopClient:
                 try:
                     Vault().forget(scope)
                 except Exception:
-                    warning = '凭据清理未确认，请检查 Windows 凭据管理器。'
+                    warning = '凭据清理未确认，请检查系统凭据库。'
             warning = warning or '未能保存自动登录设置，本次登录仍可使用。'
             try:
                 save_preferences(settings, username, False)
@@ -101,7 +130,7 @@ class DesktopClient:
             try:
                 Vault().forget(self.scope)
             except Exception:
-                warnings.append('无法确认本地凭据已清除，请在 Windows 凭据管理器中删除 Tongyu Desktop 条目。')
+                warnings.append('无法确认本地凭据已清除，请在系统凭据库中删除 Tongyu Desktop 条目。')
         self.scope = None
         self.remember = False
         try:

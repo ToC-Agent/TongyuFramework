@@ -1,0 +1,28 @@
+[Unit]
+Description=Tongyu SCNet API and WebSocket reverse proxy
+After=network.target
+
+[Service]
+Type=simple
+User=tongyu-proxy
+Group=tongyu-proxy
+StateDirectory=tongyu-proxy
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/tongyu-proxy
+ExecStartPre=/usr/bin/mkdir -p /var/lib/tongyu-proxy/logs /var/lib/tongyu-proxy/client_body /var/lib/tongyu-proxy/proxy_temp
+ExecStartPre=/usr/sbin/nginx -t -p /var/lib/tongyu-proxy/ -c /etc/tongyu-proxy/nginx.conf
+ExecStart=/usr/sbin/nginx -p /var/lib/tongyu-proxy/ -c /etc/tongyu-proxy/nginx.conf -g "daemon off;"
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGQUIT
+TimeoutStopSec=310
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/tongyu-proxy
+
+[Install]
+WantedBy=multi-user.target

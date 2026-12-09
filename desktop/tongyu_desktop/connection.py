@@ -24,8 +24,16 @@ class ConnectionSettings:
         if self.mode not in ('ssh', 'forwarded', 'demo', 'dev', 'https'):
             raise ConnectionErrorSafe('Unsupported connection mode')
         if self.mode == 'https':
-            u=urlparse(self.brain_url)
-            if u.scheme!='https' or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
+            try:
+                u=urlparse(self.brain_url)
+                valid = (u.scheme=='https' and u.hostname and not u.username and not u.password
+                         and u.path in ('','/') and not u.query and not u.fragment
+                         and (u.port is None or 1 <= u.port <= 65535)
+                         and not any(c.isspace() or ord(c) < 32 for c in self.brain_url)
+                         and '\\' not in self.brain_url)
+            except ValueError:
+                valid = False
+            if not valid:
                 raise ConnectionErrorSafe('Administrator must configure a trusted HTTPS Brain origin')
         if self.mode == 'ssh':
             if not self.host or any(c.isspace() for c in self.host) or not self.ssh_user.strip():

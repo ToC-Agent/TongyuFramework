@@ -12,6 +12,8 @@ ENV/
 # Python packaging output
 build/
 dist/
+/artifacts/
+/brain/patches/B-main-failure-output.patch
 *.egg-info/
 .eggs/
 *.egg
