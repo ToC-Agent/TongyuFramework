@@ -34,7 +34,7 @@ class DemoAPI:
         item = self._sessions[sid]
         return {'session_id': sid, 'title': item['title'], 'messages': [m.copy() for m in item['messages']], 'turns': len(item['messages']) // 2}
 
-    def stream(self, sid, message, emit):
+    def stream(self, sid, message, emit, progress=None, effort=None):
         prior = self._sessions[sid]['messages']
         answer = '【离线模拟，不调用 Qwen】收到：' + message
         if prior:
@@ -60,7 +60,13 @@ class DemoAPI:
         return {**task, 'steps': [s.copy() for s in task['steps']]}
 
     def tasks(self):
-        return [dict(id=t['id'], status=t['status']) for t in reversed(list(self._tasks.values()))]
+        return [dict(id=t['id'], status=t['status'],title=t['instruction'][:100]) for t in reversed(list(self._tasks.values()))]
+
+    def delete_history(self,kind,rid):
+        data=self._sessions if kind=='session' else self._tasks if kind=='task' else {}
+        if rid not in data:raise BrainError('记录不存在。')
+        if kind=='task' and data[rid]['status'] in ('queued','planning','running'):raise BrainError('请先取消任务。')
+        del data[rid];return {'deleted':True,kind+'_id':rid}
 
     def cancel_task(self, task_id):
         task = self._tasks[task_id]

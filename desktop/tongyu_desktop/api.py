@@ -48,6 +48,13 @@ class BrainAPI:
     def _request(self, method, path, **kwargs):
         try:
             r = self.http.request(method, path, headers=self._headers(), **kwargs)
+            if path == '/api/v060/model-config' and not r.is_success:
+                messages = {403:'个人模型配置访问被拒绝。',409:'Brain 尚未启用个人模型配置。',422:'模型配置无效：检查模型 ID、协议、API Key 和公网 HTTPS 443 地址。'}
+                if r.status_code in messages:raise BrainError(f'{messages[r.status_code]} HTTP {r.status_code}')
+            if path == '/api/admin/models600' and not r.is_success:
+                messages = {403: '当前账号没有模型管理员权限。请管理员在服务器 .env 设置 TONGYU_MODEL_ADMIN_ACCOUNT_ID 为当前账号的 Account ID，再重启 Brain。', 409: '模型配置文件未设置或路径无效。请管理员检查 TONGYU_MODELS_FILE。', 422: '模型配置无效，请检查协议、地址、模型名称及专用密钥环境变量。'}
+                if r.status_code in messages:
+                    raise BrainError(f'{messages[r.status_code]} HTTP {r.status_code}')
             self._check(r)
             return r.json()
         except httpx.HTTPError as exc:
@@ -157,23 +164,35 @@ class BrainAPI:
     def sessions(self):
         return self._request('GET', '/api/sessions')['items']
 
+    def delete_history(self, kind, rid):
+        if kind not in ('session','task'):
+            raise BrainError('未知历史记录类型。')
+        rid=_id(rid)
+        result=self._request('DELETE','/api/'+('sessions' if kind=='session' else 'tasks')+'/'+rid)
+        if result.get('deleted') is not True or result.get(kind+'_id')!=rid:
+            raise BrainError('删除状态未确认，请刷新历史；不会自动重复删除。')
+        return result
+
     def create_session(self, title):
         return _id(self._request('POST', '/api/sessions', json={'title': title[:200]})['session_id'])
 
     def history(self, session_id):
         return self._request('GET', '/api/sessions/' + _id(session_id))
 
-    def stream(self, session_id, message, emit):
+    def stream(self, session_id, message, emit, progress=None, effort=None):
         _id(session_id)
-        if not 1 <= len(message) <= 20000:
-            raise BrainError('消息长度须为 1–20000 字符。')
+        if not isinstance(message,str) or not message.strip():
+            raise BrainError('请输入消息。')
+        if effort not in (None,'none','low','high','xhigh'):raise BrainError('无效思考模式。')
+        body={'session_id':session_id,'message':message}
+        if effort is not None:body.update(reasoning_effort=effort,enable_thinking=effort!='none')
         request_id = None
         parts = []
         usage = {}
         done = None
         try:
             with self.http.stream('POST', '/api/chat/stream', headers=self._headers(),
-                                  json={'session_id': session_id, 'message': message}) as response:
+                                  json=body,timeout=httpx.Timeout(900,connect=10,write=120,pool=120)) as response:
                 self._check(response)
                 if not response.headers.get('content-type', '').startswith('text/event-stream'):
                     raise BrainError('服务端没有返回 SSE。')
@@ -199,10 +218,21 @@ class BrainAPI:
                             raise BrainError('无效增量文本。')
                         parts.append(text)
                         emit(text)
+                    elif kind == 'web_progress' and progress is not None:
+                        if event.get('stage')=='started':progress('正在联网检索公开资料…')
+                        elif event.get('stage')=='completed':
+                            count=event.get('sources',0)
+                            progress(f'已读取 {count} 个公开来源，正在生成回答…' if isinstance(count,int) and count>0 else '未读取到公开正文，正在生成说明…')
+                    elif kind == 'thinking_progress' and progress is not None:
+                        progress('模型正在深度推理…' if event.get('stage')=='thinking' else '已请求模型思考模式，等待响应…')
                     elif kind == 'usage':
                         usage = event['usage']
                     elif kind == 'error':
-                        raise BrainError('云端生成失败，当前回答不完整。')
+                        category=event.get('error_type')
+                        if category=='ModelCapabilityError':raise BrainError('当前模型未支持所选思考模式或未返回原生输出限制，请切换至模型默认或检查供应商。')
+                        status=event.get('provider_status')
+                        if status in (400,413,422):raise BrainError(f'模型供应商拒绝请求 HTTP {status}。请检查原生上下文窗口和模型参数。Tongyu 未自动截断或重发。')
+                        raise BrainError('云端生成失败，当前回答不完整。'+(' ('+category+')' if isinstance(category,str) and category.isidentifier() else ''))
                     elif kind == 'done':
                         done = event
         except httpx.HTTPError as exc:
@@ -216,8 +246,8 @@ class BrainAPI:
 
     # Stable cloud task and device APIs shared by the four feature modules.
     def create_task(self, instruction):
-        if not 1 <= len(instruction) <= 20000 or not instruction.strip():
-            raise BrainError('任务描述须为 1–20000 字符。')
+        if not isinstance(instruction,str) or not instruction.strip():
+            raise BrainError('请输入任务描述。')
         return _id(self._request('POST', '/api/tasks', json={'instruction': instruction})['task_id'])
 
     def task(self, task_id):

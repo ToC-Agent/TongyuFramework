@@ -61,6 +61,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(chunks,['你好','世界']); self.assertTrue(result['complete']); self.assertEqual(result['usage']['total_tokens'],5)
         c.logout(); self.assertEqual(c.token,'')
 
+    def test_web604_progress(self):
+        c=self.make([event('start'),event('web_progress',stage='started'),event('web_progress',stage='completed',sources=2),event('delta',text='answer'),event('done',finish_reason='stop',history_saved=True)])
+        c.resume('owner',TOKEN);chunks=[];progress=[]
+        result=c.stream(SID,'hello',chunks.append,progress.append)
+        self.assertEqual(chunks,['answer']);self.assertTrue(result['complete']);self.assertEqual(len(progress),2);self.assertIn('2',progress[-1])
+
     def test_resume(self):
         c=self.make(); self.assertEqual(c.resume('OWNER',TOKEN)['account_id'],AID)
         with self.assertRaises(BrainError): c.resume('other',TOKEN)
