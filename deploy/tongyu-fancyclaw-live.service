@@ -1,0 +1,17 @@
+[Unit]
+Description=Tongyu continuous FancyClaw seven-table publisher
+Wants=network-online.target
+After=network-online.target tongyu-brain.service
+
+[Service]
+Type=simple
+User=qysz
+WorkingDirectory=/data1/tongyu/Harness_Agent/TongyuFramework/brain
+ExecStart=/data1/tongyu/.venv/bin/python -m tongyu_brain.fancyclaw_sync --config /data1/tongyu/Harness_Agent/TongyuFramework/brain/data/accounts/fancyclaw-live.json
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

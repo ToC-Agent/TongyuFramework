@@ -153,6 +153,94 @@ def canonical_row(row, columns):
     return dumps(normalized)
 
 
+def staging_batches(payload, max_bytes=4 * 1024 * 1024, max_events=20000):
+    """Bound request sizes without changing frozen event IDs or their content."""
+    if not 1024 <= max_bytes <= 10 * 1024 * 1024 or not 1 <= max_events <= 20000:
+        raise ValueError('Invalid staging batch limits')
+    base = {k: v for k, v in payload.items() if k != 'events'}
+    overhead = len(dumps({**base, 'events': []}).encode())
+    chunks, current, size = [], [], overhead
+    for event in payload['events']:
+        event_size = len(dumps(event).encode())
+        if overhead + event_size > max_bytes:
+            raise ValueError('One staging event exceeds the request size limit')
+        extra = event_size + int(bool(current))
+        if current and (len(current) >= max_events or size + extra > max_bytes):
+            chunks.append({**base, 'events': current})
+            current, size, extra = [], overhead, event_size
+        current.append(event)
+        size += extra
+    if current:
+        chunks.append({**base, 'events': current})
+    return chunks
+
+
+def stage_snapshot(lake, bundle, plan, max_bytes=4 * 1024 * 1024,
+                   wait_seconds=1800, poll_seconds=5):
+    """Queue this frozen target, then wait for its asynchronous Iceberg sink.
+
+    The SSO CLI ingest route only acknowledges staging. Its auto_sink field
+    does not flush Iceberg; the platform's background consumer does that.
+    Never call the global manual sink to accelerate an account publication.
+    """
+    bundle = Path(bundle)
+    if (not re.fullmatch(r'silver\.tongyu_[a-z][a-z0-9_]{0,40}_import_v1', plan['staging']) or
+            not re.fullmatch(r'[a-f0-9]{64}', plan['batch_id']) or
+            wait_seconds < 0 or not 0 < poll_seconds <= 30):
+        raise ValueError('Invalid frozen target or persistence wait limits')
+    payload = json.loads((bundle / 'staging-request.json').read_text())
+    if (payload['target'] != plan['staging'] or len(payload['events']) != plan['stage_rows'] or
+            len({e['event_id'] for e in payload['events']}) != plan['stage_rows'] or
+            any(e['account_id'] != plan['account_id'] or e['batch_id'] != plan['batch_id'] for e in payload['events'])):
+        raise ValueError('Frozen staging request differs from its account plan')
+    chunks = staging_batches(payload, max_bytes=max_bytes)
+    receipts = bundle / 'staging-chunks'
+    receipts.mkdir(mode=0o700, exist_ok=True)
+    completed = []
+    for index, chunk in enumerate(chunks):
+        request_hash = hashlib.sha256(dumps(chunk).encode()).hexdigest()
+        path = receipts / (request_hash + '.json')
+        receipt = {'request_sha256': request_hash, 'events': len(chunk['events']),
+                   'state': 'submitting', 'target': plan['staging'], 'attempted_at': datetime.now(timezone.utc).isoformat()}
+        private_json(path, receipt)
+        response = lake.request('POST', '/api/cli/ingest', json=chunk)
+        n = len(chunk['events'])
+        if (response.get('invalid', 0) or response.get('accepted', n) != n or
+                response.get('inserted', 0) + response.get('duplicates', 0) != n):
+            receipt.update(state='rejected', response=response)
+            private_json(path, receipt)
+            raise RuntimeError('Staging rejected records in chunk ' + str(index + 1))
+        receipt.update(state='accepted', response=response)
+        private_json(path, receipt)
+        completed.append(request_hash)
+        print('staging_chunk', index + 1, 'of', len(chunks), 'events', n, flush=True)
+    deadline, previous = time.monotonic() + wait_seconds, None
+    namespace, table = plan['staging'].split('.')
+    exists = False
+    while True:
+        if not exists:
+            exists = bool(lake.query('SELECT table_name FROM iceberg.information_schema.tables '
+                "WHERE table_schema='" + namespace + "' AND table_name='" + table + "'"))
+        count = (lake.query('SELECT COUNT(*) AS n, COUNT(DISTINCT event_id) AS unique_events FROM iceberg.' +
+                           plan['staging'] + " WHERE batch_id='" + plan['batch_id'] + "'")[0]
+                 if exists else {'n': 0, 'unique_events': 0})
+        persisted = count['n'] == count['unique_events'] == plan['stage_rows']
+        result = {'target': plan['staging'], 'batch_id': plan['batch_id'], 'events': count['n'],
+                  'unique_events': count['unique_events'], 'chunks': completed, 'persisted': persisted}
+        private_json(bundle / 'staging-verification.json', result)
+        if persisted:
+            return result
+        if count['n'] > plan['stage_rows'] or count['n'] != count['unique_events']:
+            raise RuntimeError('Staging has unexpected or duplicate records; no final tables written')
+        if count['n'] != previous:
+            print('staging_persisted', count['n'], 'of', plan['stage_rows'], flush=True)
+            previous = count['n']
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError('Staging persistence is not complete; reuse the frozen snapshot to retry')
+        time.sleep(min(poll_seconds, remaining))
+
+
 def verify(lake, bundle, plan):
     schemas = json.loads(SCHEMA_FILE.read_text())['tables']
     result = {}
@@ -238,7 +326,7 @@ def main():
     parser.add_argument('--prefix', required=True)
     parser.add_argument('--origin', default='http://81.70.241.197:31986')
     parser.add_argument('--cookies', type=Path)
-    parser.add_argument('--action', choices=['prepare', 'publish', 'verify'], default='prepare')
+    parser.add_argument('--action', choices=['prepare', 'stage', 'publish', 'verify'], default='prepare')
     args = parser.parse_args()
     plan = prepare(args.bundle, args.prefix)
     if args.action == 'prepare':
@@ -248,7 +336,8 @@ def main():
         parser.error('--cookies is required for publish and verify')
     lake = LakeClient(args.origin, args.cookies)
     try:
-        result = publish(lake, args.bundle, plan) if args.action == 'publish' else verify(lake, args.bundle, plan)
+        result = (stage_snapshot(lake, args.bundle, plan) if args.action == 'stage' else
+                  publish(lake, args.bundle, plan) if args.action == 'publish' else verify(lake, args.bundle, plan))
         if args.action == 'verify' and not result['upload_completed']:
             raise SystemExit(1)
     finally:

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tongyu · 外部智能体</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#243044;font:15px/1.6 system-ui,sans-serif}
+main{max-width:860px;margin:36px auto;padding:0 20px}h1{font-size:26px;margin-bottom:5px}h2{font-size:18px}
+.muted{color:#617087}.card{background:white;border:1px solid #dfe5ed;border-radius:14px;padding:22px;margin:20px 0}
+label{display:block;margin:12px 0 5px}input,select,textarea,button{font:inherit;border-radius:8px}input,select,textarea{width:100%;padding:10px;border:1px solid #bac6d5;background:white}
+textarea{min-height:130px;resize:vertical}button{border:0;padding:10px 18px;background:#315ecb;color:white;cursor:pointer;margin-top:14px}button:disabled{opacity:.55;cursor:wait}
+.plain{background:#edf1fa;color:#274d9b}.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:10px 0}.trace{font-size:12px;color:#617087}.recent{display:block;width:100%;text-align:left;background:#f2f5fa;color:#243044;margin:8px 0 0}
+#notice{min-height:24px;color:#9d3a21}a{color:#315ecb}.hidden{display:none}
+</style>
+<main>
+<div class="row"><div><h1>外部智能体</h1><div class="muted">调用结果自动保存、入湖并核验，可随时查看记录。</div></div><a href="/studio">返回工作台</a></div>
+<p id="notice" role="status" aria-live="polite"></p>
+<section class="card" id="login-panel">
+<h2>登录 Tongyu</h2>
+<p class="muted">请使用 Tongyu 账号登录。</p>
+<form id="login-form"><label for="username">账号</label><input id="username" autocomplete="username" required>
+<label for="password">密码</label><input id="password" type="password" autocomplete="current-password" required>
+<button id="login-button">登录</button></form>
+</section>
+<div id="workspace" class="hidden">
+<section class="card"><div class="row"><h2>发起调用</h2><span class="muted" id="identity"></span></div>
+<form id="call-form"><label for="agent">智能体</label><select id="agent" required></select>
+<label for="message">你的问题</label><textarea id="message" maxlength="20000" required></textarea>
+<button id="call-button">调用智能体</button></form></section>
+<section class="card"><h2>调用结果</h2><div id="status" role="status" aria-live="polite">尚未发起调用</div>
+<pre id="answer"></pre><pre class="trace" id="trace"></pre></section>
+<section class="card"><h2>规范数据同步</h2><div id="fancy-status" role="status" aria-live="polite">正在读取同步状态</div>
+<div id="fancy-time" class="muted"></div><div class="muted">后台定期同步新增数据，以上为最近一批的状态。</div></section>
+<section class="card"><h2>最近调用</h2><div id="recent" class="muted">暂无记录</div></section>
+</div>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let token='',current=null,pending=null,timer=null,lastAccount='';
+const inv={queued:'排队中',invoking:'调用中',succeeded:'调用成功',failed:'调用失败',unknown:'调用结果未确认'};
+const delivery={waiting:'等待调用结果',pending:'等待入湖',accepted:'已接收，等待核验',verified:'已入湖并核验',blocked:'入湖核验发现差异，请联系维护人'};
+function showLogin(){
+ token='';if(timer)clearInterval(timer);timer=null;
+ $('workspace').classList.add('hidden');$('login-panel').classList.remove('hidden');
+ $('password').value='';$('call-button').disabled=false;
+}
+async function api(path,body){
+ const login=path==='/api/auth/login',sentToken=login?'':token;
+ const response=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(sentToken?{'Authorization':'Bearer '+sentToken}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ if(!response.ok){
+  let message='服务暂不可用，请稍后重试';
+  if(response.status===401){message=login?'账号或密码不正确，请检查 Tongyu 登录信息后重试':'登录已失效，请重新登录';if(!login&&sentToken===token)showLogin();}
+  else if(login&&response.status===422)message='请输入有效的 Tongyu 账号和密码';
+  else if(login&&response.status===429)message='登录尝试较多，请稍后重试';
+  else if(response.status===403)message='当前账号未开通此入口';
+  else if(response.status===409)message='这个请求已提交，请查看最近调用';
+  const err=new Error(message);err.status=response.status;throw err;
+ }
+ return response.json();
+}
+function renderCall(call){
+ current=call.request_id;
+ $('status').textContent=(inv[call.invocation_state]||call.invocation_state)+' · '+(delivery[call.delivery_state]||call.delivery_state);
+ const record=call.record,data=record&&record.response&&record.response.data;
+ $('answer').textContent=data?(typeof data.text==='string'?data.text:JSON.stringify(data.result,null,2)):call.invocation_state==='unknown'?'请求已发送，但结果未能确认。系统保留了记录，不会自动重新调用。':'';
+ $('trace').textContent='调用编号：'+call.request_id+'\n会话：'+call.session_id+(call.event_id?'\n入湖记录：'+call.event_id:'')+(record?'\n追踪：'+record.trace_id:'');
+ $('call-button').disabled=['queued','invoking'].includes(call.invocation_state);
+}
+function renderFancy(value){
+ const states={waiting:'已开通，等待首次同步',publishing:'正在更新七张规范表',verified:'最近一批规范数据已同步并核验',retrying:'同步暂未完成，后台将自动重试',disabled:'未启用规范数据自动同步'};
+ $('fancy-status').textContent=states[value.state]||'等待同步';
+ if(value.worker_state==='retrying'||value.worker_stale)$('fancy-status').textContent='后台同步等待恢复，上次成功结果仍可查询';
+ $('fancy-time').textContent=value.verified_at?'最近成功核验：'+new Date(value.verified_at).toLocaleString():'';
+}
+async function refresh(){
+ if(!token)return;
+ const refreshingToken=token;
+ try{
+  const [calls,fancy]=await Promise.all([api('/api/agent-platform/calls'),api('/api/fancyclaw/status')]);
+  if(token!==refreshingToken)return;
+  renderFancy(fancy);
+  const list=$('recent');list.replaceChildren();
+  if(!calls.items.length)list.textContent='暂无记录';
+  for(const call of calls.items){const b=document.createElement('button');b.className='recent';b.textContent=call.message.slice(0,60)+' · '+(inv[call.invocation_state]||call.invocation_state)+' · '+(delivery[call.delivery_state]||call.delivery_state);b.onclick=()=>renderCall(call);list.append(b);}
+  const selected=calls.items.find(c=>c.request_id===current)||(!current&&calls.items[0]);if(selected)renderCall(selected);
+ }catch(error){if(token&&token!==refreshingToken)return;$('notice').textContent=error.message;}
+}
+$('login-form').onsubmit=async event=>{
+ event.preventDefault();$('login-button').disabled=true;$('notice').textContent='';
+ if(timer)clearInterval(timer);timer=null;
+ try{
+  const auth=await api('/api/auth/login',{username:$('username').value.trim(),password:$('password').value});
+  const nextToken=auth.token||auth.access_token;
+  if(typeof nextToken!=='string'||!nextToken||typeof auth.account_id!=='string')throw new Error('登录响应异常，请稍后重试');
+  if(lastAccount&&lastAccount!==auth.account_id){current=null;pending=null;$('message').value='';$('status').textContent='尚未发起调用';$('answer').textContent='';$('trace').textContent='';$('recent').replaceChildren();$('fancy-status').textContent='正在读取同步状态';$('fancy-time').textContent='';}
+  token=nextToken;lastAccount=auth.account_id;
+  const catalog=await api('/api/agent-platform/agents');$('agent').replaceChildren();
+  for(const agent of catalog.items){const option=document.createElement('option');option.value=agent.id;option.textContent=agent.name;$('agent').append(option);}
+  if(!catalog.items.length)throw new Error('当前没有可用的外部智能体');
+  $('identity').textContent=auth.username||$('username').value.trim();$('login-panel').classList.add('hidden');$('workspace').classList.remove('hidden');
+  await refresh();if(token)timer=setInterval(refresh,2500);
+ }catch(error){showLogin();$('notice').textContent=error.message;}finally{$('password').value='';$('login-button').disabled=false;}
+};
+$('call-form').onsubmit=async event=>{
+ event.preventDefault();$('notice').textContent='';$('call-button').disabled=true;
+ const input={agent_id:$('agent').value,message:$('message').value};
+ if(!pending||pending.agent_id!==input.agent_id||pending.message!==input.message){const bytes=crypto.getRandomValues(new Uint8Array(16));pending={...input,request_id:Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')};}
+ const submittingToken=token,submitted=pending;
+ try{const call=await api('/api/agent-platform/calls',submitted);if(token!==submittingToken)return;if(pending===submitted)pending=null;renderCall(call);await refresh();}
+ catch(error){if(token&&token!==submittingToken)return;$('notice').textContent=error.message;$('call-button').disabled=false;}
+};
+</script>
+</html>
