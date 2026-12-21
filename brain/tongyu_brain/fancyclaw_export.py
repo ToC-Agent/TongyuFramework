@@ -79,6 +79,7 @@ def convert(records, snapshot_id, schemas=None):
     times = [timestamp(d.get('timestamp') or d.get('created_at'))
              for row in rows for d in [row['data']]
              if d.get('timestamp') or d.get('created_at')]
+    times.extend(timestamp(d['invocation']['finished_at']) for d in grouped['agent_invocation'])
     if not times:
         raise ValueError('No trustworthy source timestamp is available')
     as_of = max(times).isoformat(timespec='milliseconds')
@@ -215,7 +216,28 @@ def convert(records, snapshot_id, schemas=None):
         tables['ops.ds_run_facts_v1'].append(complete('ops.ds_run_facts_v1', values))
         operation_lineage.append({'trace_id': trace_ref(tr), 'source_trace_id': tr['id'],
                                   'task_id': tr.get('task_id'), 'request_id': tr.get('request_id'),
-                                  'usage_total_tokens': total, 'assigned_day': values['assigned_day']})
+                                  'usage_total_tokens': total, 'assigned_day': values['assigned_day'],
+                                  'event_time': tr['timestamp']})
+
+    # External invocations are observable agent-level operations, not evidence
+    # of internal model calls. They remain outside train/test even on success.
+    for item in grouped['agent_invocation']:
+        inv = item['invocation']
+        if inv.get('account_id') != account:
+            raise ValueError('External invocation belongs to a different account')
+        when = inv['finished_at']
+        success, latency = inv.get('success'), inv.get('latency_ms')
+        values = dict(assigned_day=assigned_day(when), time_bucket=when,
+            agent_id=inv.get('agent_id'), channel='tongyu.agent_platform',
+            status_class='success' if success is True else 'failed' if success is False else 'unknown',
+            event_count=1, latency_ms=latency, p50_latency_ms=latency, p90_latency_ms=latency,
+            p99_latency_ms=latency, error_type=inv.get('error_type'), success_flag=success,
+            completion_rate=float(success) if success is not None else None,
+            cost_calc_status='pending_no_billing_source', success_rule_version='agent-platform-outcome-v1')
+        tables['ops.ds_run_facts_v1'].append(complete('ops.ds_run_facts_v1', values))
+        operation_lineage.append({'trace_id': inv['trace_id'], 'request_id': item['request_id'],
+            'event_granularity': 'agent_invocation', 'training_eligible': False,
+            'usage_total_tokens': None, 'assigned_day': values['assigned_day'], 'event_time': when})
 
     for day in sorted({r['assigned_day'] for r in operation_lineage}):
         indexes = [i for i, r in enumerate(operation_lineage) if r['assigned_day'] == day]
@@ -264,7 +286,9 @@ def convert(records, snapshot_id, schemas=None):
               'billing_status': 'no_billing_source_in_export',
               'training_scope': 'format_conversion_only; no model training is started',
               'reasoning_status': 'not_exported; no reasoning is inferred',
-              'operations_grain': 'one terminal model-call attempt, including failed retries',
+              'operations_grain': ('native terminal model-call attempts and external agent invocations; '
+                                   'external internal model usage is unknown' if grouped['agent_invocation'] else
+                                   'one terminal model-call attempt, including failed retries'),
               'four_quantities': 'not_collected; upstream reconciliation counters are unavailable',
               'null_fields': {t: [c['name'] for c in schemas[t]
                                   if data and all(r[c['name']] is None for r in data)]

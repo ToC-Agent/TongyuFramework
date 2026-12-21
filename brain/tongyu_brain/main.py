@@ -383,6 +383,10 @@ def create_app(db_path=None, qwen=None, api_token=None, account_id=None, catalog
 
     install_data(app, db, auth)
     install_capabilities(app, db, auth)
+    from .agent_platform_sync import install as install_external_agents
+    install_external_agents(app, db, auth)
+    from .fancyclaw_sync import install as install_fancyclaw_status
+    install_fancyclaw_status(app, db, auth)
     install_employees(app, db, runner, auth)
     return app
 

@@ -5,8 +5,9 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from diagnostics.fancyclaw_publish import canonical_row, prepare, publish, verify
+from diagnostics.fancyclaw_publish import canonical_row, prepare, publish, stage_snapshot, staging_batches, verify
 from tongyu_brain.fancyclaw_export import write_bundle
 import test_fancyclaw_export as fixtures
 
@@ -21,6 +22,79 @@ class FancyClawPublishTests(unittest.TestCase):
         self.bundle = root / 'bundle'
         write_bundle(source, self.bundle)
         self.plan = prepare(self.bundle, 'tongyu_fixture')
+
+    def test_staging_batches_preserve_unicode_content_and_stable_event_ids(self):
+        payload = {'source': 'fixture', 'target': 'silver.fixture', 'auto_sink': True,
+                   'events': [{'event_id': str(i), 'content': '中文' * 150} for i in range(12)]}
+        chunks = staging_batches(payload, max_bytes=2048, max_events=2)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual([e for c in chunks for e in c['events']], payload['events'])
+        for chunk in chunks:
+            self.assertLessEqual(len(json.dumps(chunk, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()), 2048)
+            self.assertLessEqual(len(chunk['events']), 2)
+        payload['events'].append({'event_id': 'huge', 'content': '中' * 4000})
+        with self.assertRaises(ValueError):
+            staging_batches(payload, max_bytes=2048)
+
+    def test_chunk_retry_reuses_event_ids_after_a_lost_acceptance_response(self):
+        import httpx
+        plan = self.plan
+        class ChunkLake:
+            def __init__(self):
+                self.seen = set()
+                self.calls = []
+                self.lost = False
+            def request(self, method, path, **kwargs):
+                self.calls.append((path, kwargs['json']))
+                events = kwargs['json']['events']
+                inserted = sum(e['event_id'] not in self.seen for e in events)
+                self.seen.update(e['event_id'] for e in events)
+                if not self.lost:
+                    self.lost = True
+                    raise httpx.ReadTimeout('accepted but response lost')
+                return {'accepted': len(events), 'inserted': inserted, 'duplicates': len(events)-inserted, 'invalid': 0}
+            def query(self, sql):
+                if 'information_schema.tables' in sql:
+                    return [{'table_name': plan['staging'].split('.')[1]}]
+                return [{'n': len(self.seen), 'unique_events': len(self.seen)}]
+        lake = ChunkLake()
+        with self.assertRaises(httpx.ReadTimeout):
+            stage_snapshot(lake, self.bundle, plan, max_bytes=65536)
+        with redirect_stdout(io.StringIO()):
+            receipt = stage_snapshot(lake, self.bundle, plan, max_bytes=65536)
+        self.assertTrue(receipt['persisted'])
+        self.assertEqual(lake.calls[0], lake.calls[1])
+        self.assertEqual(len(lake.seen), plan['stage_rows'])
+        self.assertTrue(all(path == '/api/cli/ingest' for path, body in lake.calls))
+
+    def test_staging_acceptance_waits_for_background_sink_without_global_flush(self):
+        plan = self.plan
+        class AsyncLake:
+            def __init__(self):
+                self.requests = []
+                self.polls = 0
+            def request(self, method, path, **kwargs):
+                self.requests.append(path)
+                n = len(kwargs['json']['events'])
+                return {'inserted': n, 'accepted': n, 'invalid': 0}
+            def query(self, sql):
+                if 'information_schema.tables' in sql:
+                    self.polls += 1
+                    return [] if self.polls == 1 else [{'table_name': 'created_later'}]
+                self.polls += 1
+                n = 1 if self.polls == 3 else plan['stage_rows']
+                return [{'n': n, 'unique_events': n}]
+        lake = AsyncLake()
+        with patch('diagnostics.fancyclaw_publish.time.sleep') as sleep, redirect_stdout(io.StringIO()):
+            receipt = stage_snapshot(lake, self.bundle, plan)
+        self.assertTrue(receipt['persisted'])
+        self.assertGreaterEqual(sleep.call_count, 2)
+        self.assertEqual(set(lake.requests), {'/api/cli/ingest'})
+        lake = AsyncLake()
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, 'not complete'):
+            stage_snapshot(lake, self.bundle, plan, wait_seconds=0)
+        receipt = json.loads((self.bundle / 'staging-verification.json').read_text())
+        self.assertFalse(receipt['persisted'])
 
     def test_account_tables_and_retry_ids_are_isolated_and_stable(self):
         before = json.loads((self.bundle / 'staging-request.json').read_text())

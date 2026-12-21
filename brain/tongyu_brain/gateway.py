@@ -225,4 +225,6 @@ def create_gateway(factory, accounts_dir=None, qwen=None):
         return schema_cache
 
     app.openapi = openapi
+    from .agent_platform_sync import install_gateway as install_external_agents_gateway
+    install_external_agents_gateway(app, registry)
     return app
