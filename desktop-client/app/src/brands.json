@@ -1,0 +1,20 @@
+[
+  "notion",
+  "gmail",
+  "google-calendar",
+  "slack",
+  "google-drive",
+  "zotero",
+  "github",
+  "gitlab",
+  "jira",
+  "arxiv",
+  "semantic-scholar",
+  "huggingface",
+  "mysql",
+  "postgresql",
+  "sqlite",
+  "feishu.cli",
+  "dingtalk",
+  "wecom"
+]

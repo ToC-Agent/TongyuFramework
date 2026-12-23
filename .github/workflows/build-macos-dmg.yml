@@ -1,0 +1,77 @@
+name: Build macOS DMG
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop-client/**'
+      - 'macos/**'
+      - '.github/workflows/build-macos-dmg.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14          # Apple Silicon arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download macOS runtimes
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/electron.zip" \
+            https://github.com/electron/electron/releases/download/v39.8.0/electron-v39.8.0-darwin-arm64.zip
+          curl -fL --retry 3 -o "$RUNNER_TEMP/python.tar.gz" \
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.11.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
+          ls -lh "$RUNNER_TEMP/electron.zip" "$RUNNER_TEMP/python.tar.gz"
+
+      - name: Assemble Tongyu.app
+        run: |
+          python3 macos/assemble_app.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --electron-zip "$RUNNER_TEMP/electron.zip" \
+            --python-tar "$RUNNER_TEMP/python.tar.gz" \
+            --out "$RUNNER_TEMP/dmg-root"
+
+      - name: Install Python bridge dependencies
+        run: |
+          python3 -m pip install -r macos/requirements-macos.txt \
+            --target "$RUNNER_TEMP/dmg-root/Tongyu.app/Contents/Resources/python_env/lib/python3.11/site-packages" \
+            --no-compile --no-cache-dir
+
+      - name: Sign, package and verify
+        env:
+          DMG_FS: APFS
+          MAC_CERT_P12_B64: ${{ secrets.MAC_CERT_P12_B64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+          MAC_NOTARY_APPLE_ID: ${{ secrets.MAC_NOTARY_APPLE_ID }}
+          MAC_NOTARY_TEAM_ID: ${{ secrets.MAC_NOTARY_TEAM_ID }}
+          MAC_NOTARY_PASSWORD: ${{ secrets.MAC_NOTARY_PASSWORD }}
+        run: bash macos/build_dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tongyu-macOS-arm64-dmg
+          path: ${{ runner.temp }}/Tongyu-0.8.23-macOS-arm64.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DMG="$RUNNER_TEMP/Tongyu-0.8.23-macOS-arm64.dmg"
+          TAG="v0.8.23-macos"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" --clobber
+          else
+            gh release create "$TAG" "$DMG" \
+              --title "Tongyu 0.8.23 macOS arm64" \
+              --notes "云梦泽 Tongyu 桌面端 macOS 安装包（Apple Silicon）。挂载后把 Tongyu.app 拖入 Applications 即可。WireGuard 开启后直连 http://192.168.100.202:18760。"
+          fi

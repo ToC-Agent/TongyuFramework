@@ -1,0 +1,19 @@
+:root{color-scheme:dark;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;background:#0a1625;color:#dfedf8}
+body{background:radial-gradient(ellipse at 94% 0,#16394c70,transparent 40%),#0a1625;color:#dfedf8}
+header{background:#0c1a2b;border-bottom:1px solid #2a5065;color:#e2eff9;padding:14px 26px}
+header strong{display:flex;align-items:center;gap:14px;font-size:0}
+header strong::before{content:"";display:block;width:148px;height:47px;background:url("tongyu://local/assets/yunmengze-logo.png") left center/contain no-repeat}
+header strong::after{content:"工作流中心";color:#d8f4fc;font-size:17px;padding-left:14px;border-left:1px solid #35596b}
+#identity{color:#a5c1d5}
+section{background:#112438;border-color:#2a485f;box-shadow:0 4px 24px #020b1540}
+h2,h3{color:#e5f3fd}
+p,label,.muted,.card small{color:#9db5cb}
+button,input,select,textarea{background:#0c1c2d;border-color:#2c4b63;color:#dbeaf5;accent-color:#5ed9ef}
+button:hover:not(:disabled){background:#183b50;border-color:#41abc4}
+button.primary,.tabs button.active{background:#57d5ee;color:#061c27;border-color:#5cdcf2;font-weight:650}
+button.danger{color:#ffb1a1}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #61d8ef;outline-offset:2px}
+.card,.node,.graph,pre,#status{background:#0d1d2e;border-color:#2a485f;color:#dbedf8}
+.card .status{color:#73dfef}.card .pending{color:#ebc68e}
+#status.error{background:#39242a;border-color:#754f4b;color:#ffc3ad}
+.pill{background:#19354b;color:#a2dcee}
