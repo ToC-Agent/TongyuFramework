@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest       # Apple Silicon arm64 (macos-14 is blocked by org policy)
+    runs-on: macos-15-intel    # x64 runner, available; still has codesign/hdiutil for arm64 payload
     steps:
       - uses: actions/checkout@v4
 

@@ -10,9 +10,15 @@ FS="${DMG_FS:-APFS}"
 
 log() { printf '\n==> %s\n' "$1"; }
 
-log "冒烟检查内嵌 Python 运行时与桥接依赖"
-"${APP}/Contents/Resources/python_env/bin/python3.11" -c \
-  'import sys, httpx, importlib.util; assert sys.version_info[:2] == (3,11); assert importlib.util.find_spec("PySide6") is None; print("python", sys.version.split()[0], "httpx", httpx.__version__)'
+log "检查内嵌 Python 运行时与架构"
+PY="${APP}/Contents/Resources/python_env/bin/python3.11"
+file "$PY"
+if [ "$(uname -m)" = "arm64" ]; then
+  "$PY" -c \
+    'import sys, httpx, importlib.util; assert sys.version_info[:2] == (3,11); assert importlib.util.find_spec("PySide6") is None; print("python", sys.version.split()[0], "httpx", httpx.__version__)'
+else
+  echo "x86_64 构建机：跳过执行 arm64 二进制（结构与签名仍由 codesign 校验）"
+fi
 
 # ---- optionally import a Developer ID certificate into a temp keychain ----
 if [ -n "${MAC_CERT_P12_B64:-}" ]; then
