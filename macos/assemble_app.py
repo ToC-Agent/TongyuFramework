@@ -206,6 +206,8 @@ def main():
     # 3. Core client code.
     src = repo / 'desktop-client'
     dst_app = res / 'app'
+    dst_app.mkdir(parents=True, exist_ok=True)
+    (res / 'desktop').mkdir(parents=True, exist_ok=True)
     for name in ('bridge.py', 'extra.py', 'metrics.py', 'package.json'):
         shutil.copy2(src / 'app' / name, dst_app / name)
     shutil.copytree(src / 'app' / 'electron', dst_app / 'electron', dirs_exist_ok=True)
