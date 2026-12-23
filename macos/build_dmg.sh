@@ -60,10 +60,17 @@ fi
 hdiutil imageinfo "$DMG" | grep -E 'Format:|Checksum Type|Class Name|Software' || true
 
 log "挂载自检"
-MOUNT="$(hdiutil attach "$DMG" -nobrowse -readonly | awk '/\/Volumes\//{print $3; exit}')"
-[ -n "$MOUNT" ] && [ -d "$MOUNT/Tongyu.app/Contents/MacOS" ] || { echo "挂载自检失败"; exit 1; }
-echo "  挂载成功: $MOUNT"
-hdiutil detach "$MOUNT" >/dev/null
+ATTACH_LOG="${RUNNER_TEMP}/attach.log"
+if ! hdiutil attach "$DMG" -nobrowse -readonly 2>&1 | tee "$ATTACH_LOG"; then
+  echo "hdiutil attach 失败"; exit 1
+fi
+# Volume name contains spaces; grab the full /Volumes/... path up to the tab.
+MOUNT="$(grep -oE '/Volumes/[^[:cntrl:]]*' "$ATTACH_LOG" | head -1 | sed 's/[[:space:]]*$//')"
+echo "  挂载点: [$MOUNT]"
+[ -n "$MOUNT" ] && [ -f "$MOUNT/Tongyu.app/Contents/MacOS/Electron" ] || {
+  echo "挂载自检失败"; exit 1; }
+echo "  挂载成功，app 结构完整"
+hdiutil detach "$MOUNT" >/dev/null || true
 
 if [ -n "$SIGN_IDENTITY" ]; then
   log "签名 dmg"
