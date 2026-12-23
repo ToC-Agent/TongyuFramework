@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -61,17 +61,3 @@ jobs:
           path: ${{ runner.temp }}/Tongyu-0.8.23-macOS-arm64.dmg
           if-no-files-found: error
           retention-days: 30
-
-      - name: Publish DMG to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          DMG="$RUNNER_TEMP/Tongyu-0.8.23-macOS-arm64.dmg"
-          TAG="v0.8.23-macos"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" --clobber
-          else
-            gh release create "$TAG" "$DMG" \
-              --title "Tongyu 0.8.23 macOS arm64" \
-              --notes "云梦泽 Tongyu 桌面端 macOS 安装包（Apple Silicon）。挂载后把 Tongyu.app 拖入 Applications 即可。WireGuard 开启后直连 http://192.168.100.202:18760。"
-          fi
