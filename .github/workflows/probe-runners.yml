@@ -1,0 +1,17 @@
+name: Probe runner labels
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/probe-runners.yml']
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-14-large, macos-15-large, macos-latest-large, macos-13, macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: echo "OK label=${{ matrix.os }} os=$RUNNER_OS arch=$RUNNER_ARCH machine=$(uname -m)"
